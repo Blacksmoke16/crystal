@@ -313,10 +313,16 @@ class Crystal::Command
   end
 
   private def execute(output_filename, run_args, compiler, *, error_on_exit = false)
+    execute(output_filename, run_args, compiler, error_on_exit: error_on_exit) { }
+  end
+
+  # Runs the executable with the environment variables *env*, then yields
+  # before deleting it.
+  private def execute(output_filename, run_args, compiler, *, error_on_exit = false, env : Process::Env = nil, &)
     time = @time && !@progress_tracker.stats?
     status, elapsed_time = @progress_tracker.stage("Execute") do
       elapsed = Time.measure do
-        Process.run(output_filename, args: run_args, input: Process::Redirect::Inherit, output: Process::Redirect::Inherit, error: Process::Redirect::Inherit) do |process|
+        Process.run(output_filename, args: run_args, env: env, input: Process::Redirect::Inherit, output: Process::Redirect::Inherit, error: Process::Redirect::Inherit) do |process|
           {% unless flag?(:wasm32) %}
             # Ignore the signal so we don't exit the running process
             # (the running process can still handle this signal)
@@ -324,7 +330,9 @@ class Crystal::Command
           {% end %}
         end
       end
-      {$?, elapsed}
+      status = $?
+      yield
+      {status, elapsed}
     ensure
       File.delete?(output_filename)
 

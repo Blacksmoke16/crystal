@@ -22,7 +22,8 @@ those tools.
 *--no-debug*::
 Generate the output without any symbolic debug symbols.
 *--coverage*::
-Instrument the program for source-based code coverage. See *crystal-build*(1).
+Run the specs with source-based code coverage, then write the line and branch coverage of the run to `coverage/lcov.info`, the macro coverage of the compilation to `coverage/macro_coverage.codecov.json`, and a summary to the standard output.
+Requires `llvm-profdata` and `llvm-cov` of LLVM 13 or a later version, from the `LLVM_PROFDATA` and `LLVM_COV` environment variables, the `PATH`, or Xcode on macOS.
 *--coverage-exclude* _PATH_::
 Don't instrument files in _PATH_ with *--coverage*. See *crystal-build*(1).
 *--coverage-include* _PATH_::

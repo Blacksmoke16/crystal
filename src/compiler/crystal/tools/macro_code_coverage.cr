@@ -96,7 +96,7 @@ module Crystal
     end
 
     # See https://docs.codecov.com/docs/codecov-custom-coverage-format
-    private def write_output(io : IO) : Nil
+    def write_output(io : IO) : Nil
       JSON.build io, indent: "  " do |builder|
         builder.object do
           builder.string "coverage"
