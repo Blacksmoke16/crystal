@@ -92,6 +92,23 @@ module Crystal
       io.to_slice
     end
 
+    # Encodes function names, uncompressed, for the profile names section
+    # that `llvm-cov` reads from a binary to match function records to
+    # profile data. Returns the encoded names and the offset of each name.
+    def self.encode_names(names : Array(String)) : {Bytes, Array(Int32)}
+      separator = '\u0001'
+      io = IO::Memory.new
+      write_uleb128(io, names.sum(&.bytesize) + {names.size - 1, 0}.max)
+      write_uleb128(io, 0) # compressed size, 0 means uncompressed
+      offsets = names.map_with_index do |name, index|
+        io << separator unless index == 0
+        offset = io.pos
+        io << name
+        offset
+      end
+      {io.to_slice, offsets}
+    end
+
     # Encodes a function's mapping. *filename_indices* maps the file IDs of
     # *regions* to entries of the filenames table.
     def self.encode_function(filename_indices : Array(Int32), expressions : Array(Expression), regions : Array(Region)) : Bytes

@@ -601,7 +601,7 @@ module Crystal
 
       codegen_typeinfo
 
-      emit_coverage_mappings if @coverage
+      emit_coverage_data if @coverage
 
       env_dump = ENV["DUMP"]?
       case env_dump

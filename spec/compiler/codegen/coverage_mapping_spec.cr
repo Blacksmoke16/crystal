@@ -14,6 +14,18 @@ describe Crystal::CoverageMapping do
     end
   end
 
+  describe ".encode_names" do
+    it "encodes uncompressed, separated by \\x01, with the offset of each name" do
+      names, offsets = Crystal::CoverageMapping.encode_names(["ab", "c"])
+      names.should eq(Bytes[4, 0, 'a'.ord, 'b'.ord, 1, 'c'.ord])
+      offsets.should eq([2, 5])
+    end
+
+    it "encodes no names" do
+      Crystal::CoverageMapping.encode_names([] of String).should eq({Bytes[0, 0], [] of Int32})
+    end
+  end
+
   describe ".encode_function" do
     it "encodes a region (same as Clang)" do
       region = Crystal::CoverageMapping::Region.new(

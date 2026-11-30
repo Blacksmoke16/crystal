@@ -48,10 +48,6 @@ class LLVM::Module
     GlobalCollection.new(self)
   end
 
-  def get_or_insert_comdat(name : String) : LibLLVM::ComdatRef
-    LibLLVM.get_or_insert_comdat(self, name)
-  end
-
   def new_builder : Builder
     {% if LibLLVM::IS_LT_240 %}
       Builder.new(LibLLVM.create_builder_in_context(@context), @context)

@@ -1,36 +1,19 @@
 require "../../spec_helper"
 
-# Defines `main` for programs compiled with the empty prelude.
-private MAIN_SOURCE = <<-CRYSTAL
-  require "primitives"
-
-  lib LibCrystalMain
-    fun __crystal_main(argc : Int32, argv : UInt8**)
-  end
-
-  fun main(argc : Int32, argv : UInt8**) : Int32
-    LibCrystalMain.__crystal_main(argc, argv)
-    0
-  end
-  CRYSTAL
-
 # Compiles *code* with coverage instrumentation, runs it, and returns the
 # hits of each line of *code* that `llvm-cov` reports: the execution count,
 # or the number of branch outcomes taken and the number of branch outcomes,
 # for executed lines with branches.
-private def coverage_hits(code, prelude) : Hash(Int32, Int32 | String)
-  with_tempfile("coverage.cr", "coverage_main.cr", "coverage", "coverage.profraw", "coverage.profdata") do |source_path, main_path, executable, profraw, profdata|
-    sources = [Crystal::Compiler::Source.new(source_path, code)]
-    sources << Crystal::Compiler::Source.new(main_path, MAIN_SOURCE) if prelude == "empty"
-    sources.each { |source| File.write(source.filename, source.code) }
+private def coverage_hits(code) : Hash(Int32, Int32 | String)
+  with_tempfile("coverage.cr", "coverage", "coverage.proftext", "coverage.profdata") do |source_path, executable, proftext, profdata|
+    File.write(source_path, code)
 
     compiler = Crystal::Compiler.new
-    compiler.prelude = prelude
     compiler.coverage = true
-    compiler.compile sources, executable
+    compiler.compile [Crystal::Compiler::Source.new(source_path, code)], executable
 
-    Process.run(executable, env: {"LLVM_PROFILE_FILE" => profraw}).success?.should be_true
-    Process.run("llvm-profdata", ["merge", "-sparse", profraw, "-o", profdata], error: :inherit).success?.should be_true
+    Process.run(executable, env: {"LLVM_PROFILE_FILE" => proftext}).success?.should be_true
+    Process.run("llvm-profdata", ["merge", proftext, "-o", profdata], error: :inherit).success?.should be_true
     lcov = Process.run("llvm-cov", ["export", executable, "-instr-profile=#{profdata}", "-format=lcov", source_path], error: :inherit) do |process|
       process.output.gets_to_end
     end
@@ -69,17 +52,17 @@ private def parse_lcov_hits(lcov, filename)
   end
 end
 
-private def assert_coverage(code, expected_coverage, *, prelude = "empty", focus : Bool = false, spec_file = __FILE__, spec_line = __LINE__)
+private def assert_coverage(code, expected_coverage, *, focus : Bool = false, spec_file = __FILE__, spec_line = __LINE__)
   it focus: focus, file: spec_file, line: spec_line do
     pending_interpreted! "Can't compile programs in interpreted code"
     {% if LibLLVM::IS_LT_150 %}
       pending! "--coverage requires LLVM 15 or a later version"
     {% end %}
-    unless Process.find_executable("llvm-profdata") && Process.find_executable("llvm-cov") && Process.find_executable("clang")
-      pending! "llvm-profdata, llvm-cov and clang are required"
+    unless Process.find_executable("llvm-profdata") && Process.find_executable("llvm-cov")
+      pending! "llvm-profdata and llvm-cov are required"
     end
 
-    coverage_hits(code, prelude).should eq(expected_coverage), file: spec_file, line: spec_line
+    coverage_hits(code).should eq(expected_coverage), file: spec_file, line: spec_line
   end
 end
 
@@ -195,7 +178,7 @@ describe "Code gen: coverage report" do
 
   # The unreachable `else` of an exhaustive `case` has no source of its own
   # Enum members map their predicate methods, `lossy?` and `lossless?`
-  assert_coverage <<-CRYSTAL, {2 => 1, 3 => 2, 6 => 2, 7 => 2, 8 => "2/2", 9 => 1, 10 => "1/2", 11 => 1, 13 => 2, 16 => 1, 17 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {2 => 1, 3 => 2, 6 => 2, 7 => 2, 8 => "2/2", 9 => 1, 10 => "1/2", 11 => 1, 13 => 2, 16 => 1, 17 => 1}
     enum Format
       Lossy
       Lossless
@@ -329,7 +312,7 @@ describe "Code gen: coverage report" do
     f.call(2)
     CRYSTAL
 
-  assert_coverage <<-CRYSTAL, {1 => 2, 2 => 2, 3 => 1, 4 => 1, 6 => 2, 9 => 1, 10 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {1 => 2, 2 => 2, 3 => 1, 4 => 1, 6 => 2, 9 => 1, 10 => 1}
     def div(a, b)
       a // b
     rescue DivisionByZeroError
@@ -342,7 +325,7 @@ describe "Code gen: coverage report" do
     div(1, 0)
     CRYSTAL
 
-  assert_coverage <<-CRYSTAL, {1 => 2, 2 => "2/2", 3 => 1, 6 => 1, 8 => 1, 9 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {1 => 2, 2 => "2/2", 3 => 1, 6 => 1, 8 => 1, 9 => 1}
     def check(x)
       raise "bad" if x < 0
       x
@@ -355,7 +338,7 @@ describe "Code gen: coverage report" do
     end
     CRYSTAL
 
-  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => "1/2", 4 => 1, 6 => 0, 10 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => "1/2", 4 => 1, 6 => 0, 10 => 1}
     def check(x)
       case x.size
       when 1
@@ -368,7 +351,7 @@ describe "Code gen: coverage report" do
     check("a")
     CRYSTAL
 
-  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => "2/2", 5 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => "2/2", 5 => 1}
     total = 0
     [1, 2, 3].each do |x|
       total += x if x.odd?
@@ -377,7 +360,7 @@ describe "Code gen: coverage report" do
     CRYSTAL
 
   # Accessors map to the macro call, the default values to themselves
-  assert_coverage <<-CRYSTAL, {2 => 1, 3 => 1, 6 => 1, 7 => 1, 8 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {2 => 1, 3 => 1, 6 => 1, 7 => 1, 8 => 1}
     class Foo
       getter x : Int32 = 1
       property y = 2
@@ -389,7 +372,7 @@ describe "Code gen: coverage report" do
     CRYSTAL
 
   # The expansion of a literal is a single statement
-  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => 1, 5 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => 1, 5 => 1}
     x = 1
     {
       "a" => [1, 2],
@@ -397,7 +380,7 @@ describe "Code gen: coverage report" do
     x
     CRYSTAL
 
-  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 5 => 1, 6 => 1}, prelude: "prelude"
+  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 5 => 1, 6 => 1}
     def compute
       1 + 1
     end

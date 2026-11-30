@@ -31,6 +31,9 @@ module Crystal
       @filenames.first
     end
 
+    # The hash `llvm-cov` identifies the function's name with.
+    getter name_hash : UInt64 { CoverageMapping.md5_hash(@name) }
+
     # Counts the executions of the function.
     def entry_counter : Counter
       used? ? Counter.reference(0) : Counter.zero

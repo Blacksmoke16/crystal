@@ -151,7 +151,6 @@ lib LibLLVM
   fun set_linkage = LLVMSetLinkage(global : ValueRef, linkage : LLVM::Linkage)
   fun set_dll_storage_class = LLVMSetDLLStorageClass(global : ValueRef, class : LLVM::DLLStorageClass)
   fun set_section = LLVMSetSection(global : ValueRef, section : Char*)
-  fun set_visibility = LLVMSetVisibility(global : ValueRef, viz : LLVM::Visibility)
 
   fun global_get_value_type = LLVMGlobalGetValueType(global : ValueRef) : TypeRef
 

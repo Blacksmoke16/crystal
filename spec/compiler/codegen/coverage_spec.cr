@@ -8,11 +8,20 @@ private def codegen_coverage(code, coverage_filter = nil)
   codegen(code, single_module: true, coverage: true, coverage_filter: coverage_filter).to_s
 end
 
-private def increment_of(name)
-  "call void @llvm.instrprof.increment(ptr @\"__profn_#{name}\""
+private def counters_of(name)
+  "@__crystal_coverage_counters_#{Crystal::CoverageMapping.md5_hash(name).to_s(16)}"
 end
 
-# The section of coverage mapping data for the host's object file format
+# Returns how many times the IR increments the counter at *index* of the
+# coverage function named *name*. LLVM folds the address of the first
+# counter to the counters array itself.
+private def increments_of(ir, name, index = 0)
+  counters = Regex.escape(counters_of(name))
+  counter = index == 0 ? counters : "getelementptr inbounds[^(]*\\(\\[\\d+ x i64\\], ptr #{counters}, i32 0, i32 #{index}\\)"
+  ir.scan(/store i64 %\d+, ptr #{counter},/).size
+end
+
+# The sections that `llvm-cov` reads, for the host's object file format
 private def coverage_section(name)
   {% if flag?(:darwin) %}
     %(section "__LLVM_COV,__llvm_#{name}")
@@ -23,8 +32,15 @@ private def coverage_section(name)
   {% end %}
 end
 
-# Mach-O has no COMDATs
-private COMDAT = {{ flag?(:darwin) ? "" : ", comdat" }}
+private def profile_names_section
+  {% if flag?(:darwin) %}
+    %(section "__DATA,__llvm_prf_names")
+  {% elsif flag?(:win32) %}
+    %(section ".lprfn$M")
+  {% else %}
+    %(section "__llvm_prf_names")
+  {% end %}
+end
 
 describe "Code gen: coverage" do
   it "counts executions of a def" do
@@ -36,10 +52,13 @@ describe "Code gen: coverage" do
       foo(1)
       CRYSTAL
 
-    ir.should contain(increment_of("*foo<Int32>:Int32"))
-    ir.should match(/@__covrec_[0-9A-F]+u = linkonce_odr hidden constant .* #{Regex.escape(coverage_section("covfun") + COMDAT)}, align 8/)
+    increments_of(ir, "*foo<Int32>:Int32").should eq(1)
+    ir.should contain(%(#{counters_of("*foo<Int32>:Int32")} = global [1 x i64] zeroinitializer))
+    ir.should match(/@__covrec_[0-9A-F]+ = private constant .* #{Regex.escape(coverage_section("covfun"))}, align 8/)
     ir.should match(/@__llvm_coverage_mapping = private constant .* #{Regex.escape(coverage_section("covmap"))}, align 8/)
+    ir.should match(/@__llvm_prf_nm = private constant .*\*foo<Int32>:Int32.* #{Regex.escape(profile_names_section)}/)
     ir.should contain(%(@llvm.used = appending global))
+    ir.should contain("ptr @__crystal_coverage_profile() {")
   end
 
   it "counts executions of a def inlined at its call site" do
@@ -61,8 +80,8 @@ describe "Code gen: coverage" do
       Foo.new(1).x
       CRYSTAL
 
-    ir.should contain(increment_of("*foo:Nil"))
-    ir.should contain(increment_of("*Foo#x:Int32"))
+    increments_of(ir, "*foo:Nil").should eq(1)
+    increments_of(ir, "*Foo#x:Int32").should eq(1)
   end
 
   it "doesn't count the new expanded from initialize" do
@@ -75,8 +94,8 @@ describe "Code gen: coverage" do
       Foo.new(1)
       CRYSTAL
 
-    ir.should contain(increment_of("*Foo#initialize<Int32>:Int32"))
-    ir.should_not contain(increment_of("*Foo::new"))
+    increments_of(ir, "*Foo#initialize<Int32>:Int32").should eq(1)
+    ir.should_not contain(counters_of("*Foo::new"))
   end
 
   it "counts branches whose type checks are folded into literals" do
@@ -96,7 +115,7 @@ describe "Code gen: coverage" do
       a = bar(1)
       CRYSTAL
 
-    ir.scan(/llvm\.instrprof\.increment\(ptr @"__profn_\*foo[^"]*", i64 -?\d+, i32 \d+, i32 1\)/).size.should eq(1)
+    increments_of(ir, "*foo<(Int32 | Nil)>:Bool", index: 1).should eq(1)
   end
 
   it "counts instance variable initializers" do
@@ -112,7 +131,7 @@ describe "Code gen: coverage" do
       Foo.new
       CRYSTAL
 
-    ir.should contain(increment_of("Foo@x initializer"))
+    increments_of(ir, "Foo@x initializer").should eq(1)
   end
 
   it "counts constant initializers expanded from macros" do
@@ -126,7 +145,7 @@ describe "Code gen: coverage" do
       FOO
       CRYSTAL
 
-    ir.should contain(increment_of("FOO initializer"))
+    increments_of(ir, "FOO initializer").should eq(1)
   end
 
   it "counts defs expanded from macros" do
@@ -141,7 +160,7 @@ describe "Code gen: coverage" do
       foo(1)
       CRYSTAL
 
-    ir.should contain(increment_of("*foo<Int32>:Int32"))
+    increments_of(ir, "*foo<Int32>:Int32").should eq(1)
   end
 
   it "doesn't instrument code that the filter excludes" do
@@ -157,8 +176,8 @@ describe "Code gen: coverage" do
       foo(FOO)
       CRYSTAL
 
-    ir.should_not contain("llvm.instrprof.increment")
-    ir.should_not contain("__llvm_coverage_names")
+    ir.should_not contain("__crystal_coverage_counters")
+    ir.should_not contain("__covrec_")
   end
 
   it "maps defs that are never called" do
@@ -168,8 +187,8 @@ describe "Code gen: coverage" do
       end
       CRYSTAL
 
-    ir.should contain("@\"__profn_::foo at #{__FILE__}")
-    ir.should contain(%(@__llvm_coverage_names = internal constant))
-    ir.should match(/@__covrec_[0-9A-F]+ = linkonce_odr hidden constant/)
+    ir.should match(/@__llvm_prf_nm = private constant .*::foo at #{Regex.escape(__FILE__)}/)
+    ir.should_not contain(counters_of("::foo"))
+    ir.should match(/@__covrec_[0-9A-F]+ = private constant/)
   end
 end

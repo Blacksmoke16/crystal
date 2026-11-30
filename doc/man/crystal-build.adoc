@@ -47,10 +47,10 @@ crystal-build - Compile a Crystal program
   will only force their preservation on non-leaf functions.
 *--coverage*::
   Instrument the program for source-based code coverage. At exit, the program
-  writes its profile to `default.profraw`, or the file named by the
-  `LLVM_PROFILE_FILE` environment variable. Merge profiles with `llvm-profdata
-  merge` and report coverage with `llvm-cov`. Requires `clang` to locate the
-  LLVM profile runtime library.
+  writes its profile in LLVM's text format to `default.proftext`, or the file
+  named by the `LLVM_PROFILE_FILE` environment variable, where `%p` stands for
+  the process ID. Merge profiles with `llvm-profdata merge` and report
+  coverage with `llvm-cov`, of LLVM 13 or a later version.
 *--coverage-exclude* _PATH_::
   Don't instrument files in _PATH_, a directory or a glob pattern, with
   *--coverage*. Can be given multiple times. The `lib` directory and the

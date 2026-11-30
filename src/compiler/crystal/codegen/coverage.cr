@@ -150,44 +150,88 @@ class Crystal::CodeGenVisitor
   private def emit_coverage_counter(function : CoverageFunction, index : Int32)
     (@coverage_functions_by_module[@llvm_mod] ||= Set(CoverageFunction).new) << function
 
-    increment = fetch_typed_fun(@llvm_mod, "llvm.instrprof.increment") do
-      LLVM::Type.function([llvm_context.void_pointer, llvm_context.int64, llvm_context.int32, llvm_context.int32], llvm_context.void)
-    end
-    call increment, [
-      cast_to_void_pointer(coverage_name_var(@llvm_mod, function)),
-      int64(function.structural_hash),
-      int32(function.num_counters),
-      int32(index),
-    ]
+    counters = coverage_counters_var(@llvm_mod, function)
+    counter = gep(llvm_context.int64.array(function.num_counters), counters, 0, index)
+    store builder.add(load(llvm_context.int64, counter), int64(1)), counter
   end
 
-  # The `instrprof` pass names a function's counters after this variable,
-  # and its contents become the function name in the profile.
-  private def coverage_name_var(llvm_mod : LLVM::Module, function : CoverageFunction)
-    var_name = "__profn_#{function.name}"
-    if global = llvm_mod.globals[var_name]?
-      return global
-    end
-
-    global = llvm_mod.globals.add(llvm_mod.context.int8.array(function.name.bytesize), var_name)
-    global.linkage = LLVM::Linkage::Private
-    global.global_constant = true
-    global.initializer = llvm_mod.context.const_bytes(function.name.to_slice)
-    global
+  # The counters of *function*. `emit_coverage_data` defines them in the main
+  # module, the other modules only declare them. They're named after the
+  # hash of the function's name, which is shorter.
+  private def coverage_counters_var(llvm_mod : LLVM::Module, function : CoverageFunction)
+    name = "__crystal_coverage_counters_#{function.name_hash.to_s(16)}"
+    llvm_mod.globals[name]? || llvm_mod.globals.add(llvm_mod.context.int64.array(function.num_counters), name)
   end
 
-  # Emits the coverage mapping of the functions whose counters each module
-  # increments, and of the unused functions.
-  def emit_coverage_mappings
-    unused_functions = collect_unused_coverage_functions
-    unless unused_functions.empty?
-      (@coverage_functions_by_module[@main_mod] ||= Set(CoverageFunction).new).concat(unused_functions)
-      emit_unused_coverage_names(@main_mod, unused_functions)
-    end
+  # Emits, in the main module, the counters of the functions that the
+  # program increments, the profile that the runtime writes from them at exit
+  # (see `src/crystal/coverage.cr`), and the coverage mapping of these
+  # functions and of the unused ones.
+  def emit_coverage_data
+    # `llvm-cov` can't handle functions without regions
+    used_functions = collect_used_coverage_functions.reject(&.regions.empty?)
+    functions = used_functions + collect_unused_coverage_functions.reject(&.regions.empty?)
 
+    names, name_offsets = CoverageMapping.encode_names(functions.map(&.name))
+    names_var = @main_mod.globals.add(@main_mod.context.int8.array(names.size), "__llvm_prf_nm")
+    names_var.linkage = LLVM::Linkage::Private
+    names_var.global_constant = true
+    names_var.initializer = @main_mod.context.const_bytes(names)
+    names_var.section = profile_names_section
+
+    emit_coverage_profile(@main_mod, used_functions, names_var, name_offsets)
+    emit_coverage_mapping(@main_mod, functions, names_var) unless functions.empty?
+  end
+
+  # Returns the functions whose counters the program increments. The code
+  # that increments them may have been removed, such as a class variable
+  # initializer that turned out to be a constant.
+  private def collect_used_coverage_functions
+    used_functions = Set(CoverageFunction).new
     @coverage_functions_by_module.each do |llvm_mod, functions|
-      emit_coverage_mapping(llvm_mod, functions)
+      functions.each do |function|
+        used_functions << function unless coverage_counters_var(llvm_mod, function).use_empty?
+      end
     end
+    used_functions.to_a
+  end
+
+  # Defines the counters of *functions*, and `__crystal_coverage_profile`,
+  # which returns their names, hashes and counters to the runtime.
+  private def emit_coverage_profile(llvm_mod, functions, names_var, name_offsets)
+    llvm_context = llvm_mod.context
+    int64 = llvm_context.int64
+    function_type = llvm_context.struct([int64, int64, int64, llvm_context.void_pointer, int64])
+
+    records = functions.map_with_index do |function, index|
+      counters = coverage_counters_var(llvm_mod, function)
+      counters.initializer = int64.array(function.num_counters).null
+
+      llvm_context.const_struct([
+        int64.const_int(name_offsets[index]),
+        int64.const_int(function.name.bytesize),
+        int64.const_int(function.structural_hash),
+        counters,
+        int64.const_int(function.num_counters),
+      ])
+    end
+
+    functions_var = llvm_mod.globals.add(function_type.array(records.size), "__crystal_coverage_functions")
+    functions_var.linkage = LLVM::Linkage::Private
+    functions_var.global_constant = true
+    functions_var.initializer = function_type.const_array(records)
+
+    profile_var = llvm_mod.globals.add(llvm_context.struct([llvm_context.void_pointer, llvm_context.void_pointer, int64]), "__crystal_coverage_profile_data")
+    profile_var.linkage = LLVM::Linkage::Private
+    profile_var.global_constant = true
+    profile_var.initializer = llvm_context.const_struct([names_var, functions_var, int64.const_int(records.size)])
+
+    # The runtime declares this function if it's required
+    profile_fun = llvm_mod.functions["__crystal_coverage_profile"]? ||
+                  llvm_mod.functions.add("__crystal_coverage_profile", LLVM::Type.function([] of LLVM::Type, llvm_context.void_pointer))
+    builder = llvm_mod.new_builder
+    builder.position_at_end profile_fun.basic_blocks.append("entry")
+    builder.ret profile_var
   end
 
   private def collect_unused_coverage_functions
@@ -242,28 +286,9 @@ class Crystal::CodeGenVisitor
     {location.filename.as(String), location.line_number, location.column_number}
   end
 
-  # The `instrprof` pass adds the names of unused functions to the profile
-  # names that `llvm-cov` reads from the binary.
-  private def emit_unused_coverage_names(llvm_mod, functions)
-    names = functions.map { |function| coverage_name_var(llvm_mod, function) }
-    global = llvm_mod.globals.add(llvm_mod.context.void_pointer.array(names.size), "__llvm_coverage_names")
-    global.linkage = LLVM::Linkage::Internal
-    global.global_constant = true
-    global.initializer = llvm_mod.context.void_pointer.const_array(names)
-  end
-
-  private def emit_coverage_mapping(llvm_mod, functions)
-    # The counters of a function may have been removed along with the code
-    # that incremented them, such as a class variable initializer that
-    # turned out to be a constant. `llvm-cov` can't handle functions without
-    # regions.
-    functions = functions.select do |function|
-      next false if function.regions.empty?
-
-      !function.used? || llvm_mod.globals["__profn_#{function.name}"]?.try { |name_var| !name_var.use_empty? }
-    end
-    return if functions.empty?
-
+  # Emits the coverage mapping of *functions*, whose names are in
+  # *names_var*.
+  private def emit_coverage_mapping(llvm_mod, functions, names_var)
     filenames = [Dir.current]
     filename_indices = {} of String => Int32
     functions.each do |function|
@@ -282,6 +307,7 @@ class Crystal::CodeGenVisitor
       emit_coverage_function_record(llvm_mod, function, function.filenames.map { |filename| filename_indices[filename] }, filenames_hash)
     end
     used << emit_coverage_filenames(llvm_mod, encoded_filenames)
+    used << names_var
 
     used_var = llvm_mod.globals.add(llvm_mod.context.void_pointer.array(used.size), "llvm.used")
     used_var.linkage = LLVM::Linkage::Appending
@@ -292,19 +318,15 @@ class Crystal::CodeGenVisitor
   private def emit_coverage_function_record(llvm_mod, function, filename_indices, filenames_hash)
     llvm_context = llvm_mod.context
     mapping = function.encode_mapping(filename_indices)
-    name_hash = CoverageMapping.md5_hash(function.name)
+    name_hash = function.name_hash
 
     type = llvm_context.struct([
       llvm_context.int64, llvm_context.int32, llvm_context.int64, llvm_context.int64,
       llvm_context.int8.array(mapping.size),
     ], packed: true)
 
-    # Every module that uses a function emits its record, so the linker
-    # keeps only one copy. The `u` suffix marks records of used functions.
-    record_name = "__covrec_#{name_hash.to_s(16).upcase}#{"u" if function.used?}"
-    global = llvm_mod.globals.add(type, record_name)
-    global.linkage = LLVM::Linkage::LinkOnceODR
-    global.visibility = LLVM::Visibility::Hidden
+    global = llvm_mod.globals.add(type, "__covrec_#{name_hash.to_s(16).upcase}")
+    global.linkage = LLVM::Linkage::Private
     global.global_constant = true
     global.initializer = llvm_context.const_struct([
       llvm_context.int64.const_int(name_hash),
@@ -315,7 +337,6 @@ class Crystal::CodeGenVisitor
     ], packed: true)
     global.section = coverage_section("covfun")
     global.alignment = 8
-    global.comdat = llvm_mod.get_or_insert_comdat(record_name) unless @program.codegen_target.macos?
     global
   end
 
@@ -351,6 +372,17 @@ class Crystal::CodeGenVisitor
       ".l#{name}$M"
     else
       "__llvm_#{name}"
+    end
+  end
+
+  # The section that `llvm-cov` reads function names from.
+  private def profile_names_section
+    if @program.codegen_target.macos?
+      "__DATA,__llvm_prf_names"
+    elsif @program.codegen_target.win32?
+      ".lprfn$M"
+    else
+      "__llvm_prf_names"
     end
   end
 end

@@ -98,3 +98,7 @@ require "unicode"
 require "union"
 require "va_list"
 require "value"
+
+{% if flag?(:coverage) %}
+  require "crystal/coverage"
+{% end %}
