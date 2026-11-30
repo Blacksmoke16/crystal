@@ -281,6 +281,40 @@ describe "Code gen: coverage report" do
     total
     CRYSTAL
 
+  # The lines of a macro in a def body aren't reported: the macro runs at
+  # compile time, and the code it generates has no lines of its own
+  assert_coverage <<-CRYSTAL, {1 => 3, 13 => 1, 14 => 1, 15 => 1}
+    def check(x : T) forall T
+      {% if T == Int32 %}
+        if x > 0
+          1
+        else
+          raise "negative"
+        end
+      {% else %}
+        2
+      {% end %}
+    end
+
+    check(1)
+    check(2)
+    check("a")
+    CRYSTAL
+
+  assert_coverage <<-CRYSTAL, {1 => 2, 2 => 2, 7 => 2, 10 => 1, 11 => 1}
+    def pick(x : T) forall T
+      value = {% if T == Int32 %}
+                x &+ 1
+              {% else %}
+                0
+              {% end %}
+      value
+    end
+
+    pick(1)
+    pick("a")
+    CRYSTAL
+
   # A def expanded from a macro maps to the macro call
   assert_coverage <<-CRYSTAL, {7 => 1, 8 => 1}
     macro define_foo

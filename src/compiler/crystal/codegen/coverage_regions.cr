@@ -70,15 +70,19 @@ module Crystal
         line_end: end_location.line_number, column_end: end_location.column_number, kind: :gap)
     end
 
-    # Maps the whole lines from *start_line* to *end_line*, inclusive, of the
-    # function's file to a skipped region, so that they aren't reported. The
-    # line after it starts in the region around it.
-    def add_skipped_region(start_line : Int32, end_line : Int32) : Nil
+    @skipped_lines = Set(Int32).new
+
+    # Maps the whole line *line_number* of the function's file to a skipped
+    # region, once, so that it isn't reported. The line after it starts in the
+    # region around it.
+    def add_skipped_line(line_number : Int32) : Nil
+      return unless @skipped_lines.add?(line_number)
+
       # `llvm-cov` reads columns 0 to 0 as whole lines
       @regions << CoverageMapping::Region.new(
         counter: Counter.zero, file_id: 0,
-        line_start: start_line, column_start: 0,
-        line_end: end_line, column_end: 0, kind: :skipped)
+        line_start: line_number, column_start: 0,
+        line_end: line_number, column_end: 0, kind: :skipped)
     end
 
     # Maps the condition from *start_location* to *end_location*, inclusive,
@@ -182,7 +186,9 @@ module Crystal
   # Lines without code, like comments and `end`, map to skipped regions so
   # that they aren't reported. They're found in the source text rather than
   # from the locations of nodes, which aren't always precise, for example in
-  # code passed to a macro.
+  # code passed to a macro. The lines of inline macros (`{% if %}` and
+  # `{{ }}` in a body) map to skipped regions too: the macro coverage report
+  # covers them, and the code they generate has no source lines of its own.
   class CoverageRegionBuilder < Visitor
     include CoverageLocations
 
@@ -191,6 +197,7 @@ module Crystal
     @counter : Counter
     @escapes = Hash(ASTNode, Bool).new.compare_by_identity
     @if_counters = Hash(If, {Counter, Counter}).new.compare_by_identity
+    @inline_macros = Set({Location, Location}).new
 
     # Counters are added to *node_counters* for codegen to increment.
     # *source_lines* are the lines of the function's file, if known.
@@ -217,6 +224,7 @@ module Crystal
         @function.add_region(@counter, call_location, call_location)
       end
       a_def.body.accept self
+      skip_inline_macro_lines
     end
 
     # Maps the source of *a_def*, which was never codegen'd, to zero.
@@ -242,6 +250,7 @@ module Crystal
         add_skipped_regions(location.line_number, end_location.line_number)
       end
       value.accept self
+      skip_inline_macro_lines
     end
 
     # Builds the regions of each executable statement of a file's top-level
@@ -261,6 +270,21 @@ module Crystal
           add_skipped_regions(start_location.not_nil!.line_number, end_location.not_nil!.line_number)
         end
       end
+      skip_inline_macro_lines
+    end
+
+    # Records the source of the inline macro (`{% ... %}` or `{{ ... }}`) in
+    # the function's file that *node* was expanded from, if any.
+    def visit_any(node)
+      if (location = node.location) && (virtual_file = location.filename.as?(VirtualFile))
+        start_location = virtual_file.macro.location
+        end_location = virtual_file.macro.end_location
+        # A macro call expands where it's called, an inline macro where it is
+        if start_location && end_location && start_location == virtual_file.expanded_location && in_function_file?(start_location)
+          @inline_macros << {start_location, end_location}
+        end
+      end
+      true
     end
 
     def visit(node : ASTNode)
@@ -445,7 +469,24 @@ module Crystal
 
       (first_line..last_line).each do |line_number|
         line = source_lines[line_number - 1]?
-        @function.add_skipped_region(line_number, line_number) if line && LINE_WITHOUT_CODE.matches?(line)
+        @function.add_skipped_line(line_number) if line && LINE_WITHOUT_CODE.matches?(line)
+      end
+    end
+
+    # Maps the lines of the inline macros expanded in the function to skipped
+    # regions, except lines with code before or after a macro. A macro runs at
+    # compile time, and the code it generates has no lines of its own, which
+    # every line of the macro would otherwise report with the count of the
+    # code around it.
+    private def skip_inline_macro_lines
+      return unless source_lines = @source_lines
+
+      @inline_macros.each do |start_location, end_location|
+        first_line = start_location.line_number
+        last_line = end_location.line_number
+        first_line += 1 unless source_lines[first_line - 1]?.try(&.[0, start_location.column_number - 1]?).try(&.blank?)
+        last_line -= 1 unless source_lines[last_line - 1]?.try(&.[end_location.column_number..]?).try { |rest| rest.blank? || rest.lstrip.starts_with?('#') }
+        (first_line..last_line).each { |line_number| @function.add_skipped_line(line_number) }
       end
     end
 
