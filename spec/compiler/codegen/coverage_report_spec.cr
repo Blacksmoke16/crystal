@@ -72,8 +72,11 @@ end
 private def assert_coverage(code, expected_coverage, *, prelude = "empty", focus : Bool = false, spec_file = __FILE__, spec_line = __LINE__)
   it focus: focus, file: spec_file, line: spec_line do
     pending_interpreted! "Can't compile programs in interpreted code"
-    unless Process.find_executable("llvm-profdata") && Process.find_executable("llvm-cov")
-      pending! "llvm-profdata and llvm-cov are required"
+    {% if LibLLVM::IS_LT_150 %}
+      pending! "--coverage requires LLVM 15 or a later version"
+    {% end %}
+    unless Process.find_executable("llvm-profdata") && Process.find_executable("llvm-cov") && Process.find_executable("clang")
+      pending! "llvm-profdata, llvm-cov and clang are required"
     end
 
     coverage_hits(code, prelude).should eq(expected_coverage), file: spec_file, line: spec_line
@@ -279,6 +282,22 @@ describe "Code gen: coverage report" do
     total
     CRYSTAL
 
+  # Consecutive lines without code stay unreported, even where regions end
+  assert_coverage <<-CRYSTAL, {1 => 3, 2 => 3, 3 => 3, 6 => 1, 7 => 1, 8 => 2, 9 => 4, 12 => 1}
+    def twice(&)
+      yield
+      yield
+    end
+
+    total = 0
+    twice do
+      twice do
+        total &+= 1
+      end
+    end
+    total
+    CRYSTAL
+
   # A def expanded from a macro maps to the macro call
   assert_coverage <<-CRYSTAL, {7 => 1, 8 => 1}
     macro define_foo
@@ -334,6 +353,19 @@ describe "Code gen: coverage report" do
       check(-1)
     rescue
     end
+    CRYSTAL
+
+  assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => "1/2", 4 => 1, 6 => 0, 10 => 1}, prelude: "prelude"
+    def check(x)
+      case x.size
+      when 1
+        1
+      else
+        raise "bad"
+      end
+    end
+
+    check("a")
     CRYSTAL
 
   assert_coverage <<-CRYSTAL, {1 => 1, 2 => 1, 3 => "2/2", 5 => 1}, prelude: "prelude"

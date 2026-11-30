@@ -107,7 +107,7 @@ describe Crystal::CoverageRegionBuilder do
     function, entry_counters, _ = build_def(a_def, code.lines)
 
     region_strings(function).should eq([
-      "c0 1:1-7:4", "skip 4:0-4:0", "skip 6:0-7:0",
+      "c0 1:1-7:4", "skip 4:0-4:0", "skip 6:0-6:0", "skip 7:0-7:0",
       "c1/e0 2:6-2:7 branch",
       "c1 2:7-3:5 gap", "c1 3:5-3:6",
       "e0 4:7-5:5 gap", "e0 5:5-5:6",
@@ -188,7 +188,7 @@ describe Crystal::CoverageRegionBuilder do
       CRYSTAL
 
     region_strings(function).should eq([
-      "c0 1:1-5:4", "skip 4:0-5:0",
+      "c0 1:1-5:4", "skip 4:0-4:0", "skip 5:0-5:0",
       "c1/c2 2:9-2:10 branch", "e0 2:9-2:10",
       "c1 2:10-3:5 gap", "c1 3:5-3:6",
     ])
@@ -205,7 +205,7 @@ describe Crystal::CoverageRegionBuilder do
       CRYSTAL
 
     region_strings(function).should eq([
-      "c0 1:1-5:4", "skip 4:0-5:0",
+      "c0 1:1-5:4", "skip 4:0-4:0", "skip 5:0-5:0",
       "c1 2:7-3:5 gap", "c1 3:5-3:6",
     ])
   end
@@ -224,7 +224,7 @@ describe Crystal::CoverageRegionBuilder do
       end
       CRYSTAL
 
-    region_strings(function).select(&.starts_with?("skip")).should eq(["skip 2:0-3:0", "skip 6:0-7:0", "skip 10:0-10:0"])
+    region_strings(function).select(&.starts_with?("skip")).should eq(["skip 2:0-2:0", "skip 3:0-3:0", "skip 6:0-6:0", "skip 7:0-7:0", "skip 10:0-10:0"])
   end
 
   it "doesn't skip lines without source" do

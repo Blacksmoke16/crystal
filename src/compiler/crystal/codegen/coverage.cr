@@ -125,8 +125,13 @@ class Crystal::CodeGenVisitor
     end
   end
 
+  # Whether the filter selects each file, cached because every def is checked
+  @coverage_instrumented_files = {} of String => Bool
+
   private def instrument_coverage?(filename : String) : Bool
-    @coverage_filter.nil? || @coverage_filter.not_nil!.match?(filename)
+    return true unless coverage_filter = @coverage_filter
+
+    @coverage_instrumented_files.put_if_absent(filename) { coverage_filter.match?(filename) }
   end
 
   private def coverable_def?(a_def)
@@ -310,7 +315,7 @@ class Crystal::CodeGenVisitor
     ], packed: true)
     global.section = coverage_section("covfun")
     global.alignment = 8
-    global.comdat = llvm_mod.get_or_insert_comdat(record_name) unless @program.has_flag?("darwin")
+    global.comdat = llvm_mod.get_or_insert_comdat(record_name) unless @program.codegen_target.macos?
     global
   end
 
@@ -340,9 +345,9 @@ class Crystal::CodeGenVisitor
   end
 
   private def coverage_section(name)
-    if @program.has_flag?("darwin")
+    if @program.codegen_target.macos?
       "__LLVM_COV,__llvm_#{name}"
-    elsif @program.has_flag?("win32")
+    elsif @program.codegen_target.win32?
       ".l#{name}$M"
     else
       "__llvm_#{name}"

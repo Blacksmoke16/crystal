@@ -1,12 +1,30 @@
 require "../../spec_helper"
 
 private def codegen_coverage(code, coverage_filter = nil)
+  {% if LibLLVM::IS_LT_150 %}
+    pending! "--coverage requires LLVM 15 or a later version"
+  {% end %}
+
   codegen(code, single_module: true, coverage: true, coverage_filter: coverage_filter).to_s
 end
 
 private def increment_of(name)
   "call void @llvm.instrprof.increment(ptr @\"__profn_#{name}\""
 end
+
+# The section of coverage mapping data for the host's object file format
+private def coverage_section(name)
+  {% if flag?(:darwin) %}
+    %(section "__LLVM_COV,__llvm_#{name}")
+  {% elsif flag?(:win32) %}
+    %(section ".l#{name}$M")
+  {% else %}
+    %(section "__llvm_#{name}")
+  {% end %}
+end
+
+# Mach-O has no COMDATs
+private COMDAT = {{ flag?(:darwin) ? "" : ", comdat" }}
 
 describe "Code gen: coverage" do
   it "counts executions of a def" do
@@ -19,8 +37,8 @@ describe "Code gen: coverage" do
       CRYSTAL
 
     ir.should contain(increment_of("*foo<Int32>:Int32"))
-    ir.should match(/@__covrec_[0-9A-F]+u = linkonce_odr hidden constant .* section "__llvm_covfun", comdat, align 8/)
-    ir.should match(/@__llvm_coverage_mapping = private constant .* section "__llvm_covmap", align 8/)
+    ir.should match(/@__covrec_[0-9A-F]+u = linkonce_odr hidden constant .* #{Regex.escape(coverage_section("covfun") + COMDAT)}, align 8/)
+    ir.should match(/@__llvm_coverage_mapping = private constant .* #{Regex.escape(coverage_section("covmap"))}, align 8/)
     ir.should contain(%(@llvm.used = appending global))
   end
 

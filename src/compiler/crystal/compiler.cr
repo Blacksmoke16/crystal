@@ -582,8 +582,11 @@ module Crystal
         link_flags = use_modern_linker(link_flags)
 
         if @coverage
-          # The runtime registers itself only if this symbol is referenced
-          link_flags += " -u__llvm_profile_runtime #{Process.quote_posix(profile_runtime_path)}"
+          link_flags += " #{Process.quote_posix(profile_runtime_path)}"
+
+          # The runtime registers itself only if this symbol is referenced.
+          # The `instrprof` pass references it, except on Linux.
+          link_flags += " -u__llvm_profile_runtime" if codegen_target.linux?
         end
 
         {DEFAULT_LINKER, %(#{DEFAULT_LINKER} "${@}" -o #{Process.quote_posix(output_filename)} #{link_flags} #{program.lib_flags(@cross_compile)}), object_names}
@@ -594,7 +597,8 @@ module Crystal
     # which writes the coverage counters to a file at exit.
     private def profile_runtime_path
       # Clang prints back the given name if it can't find the file
-      {"libclang_rt.profile-#{@codegen_target.architecture}.a", "libclang_rt.profile.a"}.each do |name|
+      names = @codegen_target.macos? ? {"libclang_rt.profile_osx.a"} : {"libclang_rt.profile-#{@codegen_target.architecture}.a", "libclang_rt.profile.a"}
+      names.each do |name|
         output = IO::Memory.new
         status = Process.run("clang", ["--target=#{@codegen_target}", "--print-file-name=#{name}"], output: output)
         path = output.to_s.strip

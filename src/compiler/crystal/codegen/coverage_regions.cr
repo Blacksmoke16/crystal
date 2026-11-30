@@ -430,20 +430,19 @@ module Crystal
     # comment, or of nothing.
     private LINE_WITHOUT_CODE = /\A\s*(?:(?:end|else|ensure|begin|then|do)\b|[\}\]\),;])?(?:\s*(?:end\b|[\}\]\),;]))*\s*(?:#.*)?\z/
 
-    # Maps the lines without code from *first_line* to *last_line* to skipped
-    # regions.
+    # Maps each line without code from *first_line* to *last_line* to its own
+    # skipped region.
+    #
+    # `llvm-cov` expects regions to nest. Regions can end in a line without
+    # code, like a block's region at its `end`, so a skipped region spanning
+    # consecutive lines wouldn't nest with them, and `llvm-cov` would report
+    # the lines after such an end with the count of the enclosing region.
     private def add_skipped_regions(first_line, last_line)
       return unless source_lines = @source_lines
 
-      skipped_start = nil
-      (first_line..last_line + 1).each do |line_number|
-        line = source_lines[line_number - 1]? if line_number <= last_line
-        if line && LINE_WITHOUT_CODE.matches?(line)
-          skipped_start ||= line_number
-        elsif skipped_start
-          @function.add_skipped_region(skipped_start, line_number - 1)
-          skipped_start = nil
-        end
+      (first_line..last_line).each do |line_number|
+        line = source_lines[line_number - 1]?
+        @function.add_skipped_region(line_number, line_number) if line && LINE_WITHOUT_CODE.matches?(line)
       end
     end
 
