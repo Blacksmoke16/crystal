@@ -23,7 +23,7 @@ class Crystal::EventLoop::IOCP < Crystal::EventLoop
     true
   end
 
-  {% if !flag?(:without_mt) && !flag?(:preview_mt) || flag?(:execution_context) %}
+  {% unless flag?(:without_mt) %}
     # Creates a global IOCP instance, then forwards the completion events to their
     # original instance (through a dedicated thread), because:
     #
@@ -67,6 +67,7 @@ class Crystal::EventLoop::IOCP < Crystal::EventLoop
   @waitable_timer : System::WaitableTimer?
   @timer_packet = LibC::HANDLE.null
   @timer_key : System::IOCP::CompletionKey?
+  @closed = Atomic(Bool).new(false)
 
   def initialize(parallelism : Int32)
     @timers_mutex = Thread::Mutex.new
@@ -89,13 +90,21 @@ class Crystal::EventLoop::IOCP < Crystal::EventLoop
     end
   end
 
+  def close : Nil
+    return if @closed.swap(true, :acquire_release)
+
+    LibC.CloseHandle(@timer_packet) unless @timer_packet.null?
+    @waitable_timer.try &.close
+    LibC.CloseHandle(@iocp.handle)
+  end
+
   def iocp_handle : LibC::HANDLE
     @iocp.handle
   end
 
   def create_completion_port(handle : LibC::HANDLE) : LibC::HANDLE
     iocp_handle =
-      {% if !flag?(:without_mt) && !flag?(:preview_mt) || flag?(:execution_context) %}
+      {% if !flag?(:without_mt) %}
         @@global.handle
       {% else %}
         @iocp.handle
@@ -126,7 +135,7 @@ class Crystal::EventLoop::IOCP < Crystal::EventLoop
     enqueued
   end
 
-  {% if !flag?(:without_mt) && !flag?(:preview_mt) || flag?(:execution_context) %}
+  {% unless flag?(:without_mt) %}
     # thread unsafe
     def run(blocking : Bool, & : Fiber ->) : Nil
       run_impl(blocking) { |fiber| yield fiber }
@@ -227,10 +236,9 @@ class Crystal::EventLoop::IOCP < Crystal::EventLoop
     in .sleep?, .timeout?
       timer.value.timed_out!
     in .select_timeout?
-      return unless select_action = fiber.timeout_select_action
-      fiber.timeout_select_action = nil
+      return unless select_action = timer.value.timeout_select_action
       return unless select_action.time_expired?
-      fiber.@timeout_event.as(FiberEvent).clear
+      timer.value.wake_at = nil
     end
 
     yield fiber
